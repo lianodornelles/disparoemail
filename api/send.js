@@ -45,6 +45,13 @@ function montar(c, p) {
     subject: c.assunto || c.nome,
     html: renderEmail(c, unsub),
     text: renderText(c, unsub),
+    // Descadastro em um clique (RFC 8058). O Gmail e o Yahoo exigem de quem envia em
+    // volume; é o que faz aparecer o "Cancelar inscrição" ao lado do remetente.
+    // O /api/unsub aceita o POST que o provedor dispara nesse clique.
+    headers: {
+      "List-Unsubscribe": `<${unsub}>`,
+      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+    },
   };
 }
 
@@ -114,16 +121,7 @@ export default async function handler(req, res) {
 
   let enviados = 0;
   for (const lote of chunk(rows, 100)) {
-    const payload = lote.map((p) => {
-      const unsub = `${APP_URL}/api/unsub?t=${p.unsub_token}`;
-      return {
-        from: FROM,
-        to: p.email,
-        subject: c.assunto || c.nome,
-        html: renderEmail(c, unsub),
-        text: renderText(c, unsub),
-      };
-    });
+    const payload = lote.map((p) => montar(c, p));
     const { error } = await resend.batch.send(payload);
     if (error) return res.status(502).json({ error: error.message || String(error), enviados });
     enviados += lote.length;

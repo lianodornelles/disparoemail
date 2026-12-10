@@ -1,4 +1,6 @@
 // GET /api/unsub?t=<unsub_token>  ->  marca o contato como descadastrado (LGPD)
+// POST na mesma URL também vale: é o "descadastro em um clique" que o Gmail/Yahoo
+// disparam a partir do cabeçalho List-Unsubscribe (ver api/send.js). Não restringir a GET.
 
 import { createClient } from "@supabase/supabase-js";
 
