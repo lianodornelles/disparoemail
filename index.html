@@ -190,21 +190,36 @@ let selected=new Set();
 let flyerFile=null, flyerDataUrl=null;   // flyer do e-mail
 
 /* ---------- template (preview, igual ao do e-mail) ---------- */
+// Mesmo desenho de lib/template.js (o e-mail de verdade). Mudou lá, mude aqui.
+const DIAS_SEMANA=["domingo","segunda-feira","terça-feira","quarta-feira","quinta-feira","sexta-feira","sábado"];
+function fmtDataLonga(iso){
+  if(!iso)return "data a definir";
+  const d=new Date(iso.length<=10?iso+"T00:00:00":iso); if(isNaN(d))return iso;
+  const p=n=>String(n).padStart(2,"0");
+  return DIAS_SEMANA[d.getDay()]+" · "+p(d.getDate())+"."+p(d.getMonth()+1)+"."+d.getFullYear();
+}
 function buildEmailHtml(f){
-  const nome=f.nome||"Nome do evento", data=f.data?fmtData(f.data):"data a definir";
+  const B={bg:"#0d0708",card:"#1a0b10",vinho:"#5e0f22",border:"#3a1420",creme:"#f4e9e1",text:"#dccfc8",muted:"#a8979c",footer:"#8a777c"};
+  const SERIF="'Bodoni Moda','Didot','Bodoni MT','Playfair Display',Georgia,'Times New Roman',serif", SANS="Helvetica,Arial,sans-serif";
+  const nome=f.nome||"Nome do evento", data=fmtDataLonga(f.data);
   const texto=esc(f.texto||"").replace(/\n/g,"<br>"), link=f.link||"#", hasLink=!!f.link;
-  const flyer=f.flyer?`<tr><td align="center" style="padding:14px 30px 2px;"><img src="${esc(f.flyer)}" alt="Flyer" style="display:block;width:100%;max-width:540px;height:auto;border-radius:12px;border:1px solid #24284c;margin:0 auto;"></td></tr>`:"";
-  return `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;background:#010417;">
-<table width="100%" cellpadding="0" cellspacing="0" style="background:#010417;padding:24px 0;"><tr><td align="center">
-<table width="600" cellpadding="0" cellspacing="0" style="width:600px;max-width:100%;background:#0a0e26;border:1px solid #24284c;border-radius:16px;overflow:hidden;font-family:Arial,sans-serif;">
-<tr><td align="center" style="padding:30px 30px 6px;"><img src="/logo.png" alt="Espelunca" width="240" style="display:block;width:240px;max-width:72%;height:auto;border:0;margin:0 auto;"></td></tr>
-<tr><td align="center" style="padding:10px 30px 0;"><div style="color:#8b8fac;font-size:11px;letter-spacing:.22em;text-transform:uppercase;">${esc(data)}</div>
-<h1 style="color:#f6eef2;font-size:30px;line-height:1.15;margin:8px 0 0;font-weight:800;">${esc(nome)}</h1></td></tr>
-<tr><td style="padding:18px 30px 6px;color:#cbc9da;font-size:15px;line-height:1.65;">${texto}</td></tr>
+  const flyer=f.flyer?`<tr><td align="center" style="padding:26px 0 0;"><img src="${esc(f.flyer)}" alt="Flyer" width="600" style="display:block;width:100%;max-width:600px;height:auto;border:0;"></td></tr>`:"";
+  return `<!doctype html><html><head><meta charset="utf-8"><base href="${location.origin}/"></head><body style="margin:0;background:${B.bg};">
+<table width="100%" cellpadding="0" cellspacing="0" style="background:${B.bg};padding:24px 0;"><tr><td align="center">
+<table width="600" cellpadding="0" cellspacing="0" style="width:600px;max-width:100%;background:${B.card};border:1px solid ${B.border};font-family:${SANS};">
+<tr><td align="center" style="background:${B.vinho};padding:34px 30px 30px;"><img src="/logo-creme.png" alt="Espelunca" width="210" style="display:block;width:210px;max-width:64%;height:auto;border:0;margin:0 auto;"></td></tr>
+<tr><td align="center" style="padding:34px 34px 0;"><div style="color:${B.muted};font-size:11px;letter-spacing:.28em;text-transform:uppercase;">${esc(data)}</div>
+<h1 style="font-family:${SERIF};color:${B.creme};font-size:36px;line-height:1.12;margin:14px 0 0;font-weight:500;letter-spacing:.05em;text-transform:uppercase;">${esc(nome)}</h1>
+<div style="width:44px;height:1px;background:${B.creme};margin:22px auto 0;"></div></td></tr>
+<tr><td style="padding:22px 40px 0;color:${B.text};font-size:15px;line-height:1.7;">${texto}</td></tr>
 ${flyer}
-<tr><td align="center" style="padding:22px 30px 8px;"><a href="${esc(link)}" style="display:inline-block;background:#E9195B;color:#fff;text-decoration:none;font-weight:800;font-size:15px;padding:14px 30px;border-radius:10px;">Garantir ingresso &rarr;</a>
-${hasLink?`<div style="color:#8b8fac;font-size:11px;margin-top:10px;">via Shotgun</div>`:``}</td></tr>
-<tr><td style="padding:26px 30px;border-top:1px solid #24284c;"><div style="color:#5a5f82;font-size:11px;line-height:1.6;">Você recebe este e-mail porque entrou em contato com os eventos da Espelunca.<br><a href="#" style="color:#8b8fac;">Descadastrar</a> &middot; Espelunca &middot; Porto Alegre/BR</div></td></tr>
+<tr><td align="center" style="padding:30px 30px 10px;"><a href="${esc(link)}" style="display:inline-block;background:${B.creme};color:${B.vinho};text-decoration:none;font-weight:700;font-size:13px;padding:16px 34px;letter-spacing:.2em;text-transform:uppercase;">Garantir ingresso</a>
+${hasLink?`<div style="color:${B.muted};font-size:11px;margin-top:12px;letter-spacing:.08em;">via Shotgun</div>`:``}</td></tr>
+<tr><td align="center" style="padding:30px 34px 30px;"><div style="border-top:1px solid ${B.border};padding-top:24px;">
+<div style="font-family:${SERIF};font-style:italic;color:${B.creme};font-size:17px;">Décadence avec élégance</div>
+<div style="color:${B.muted};font-size:12px;line-height:1.7;margin-top:8px;">Saguão para comer. Salão para jogar. Porão para dançar.<br>SCS Quadra 05, Bloco C, Loja 12 &middot; Brasília/DF</div>
+<div style="color:${B.footer};font-size:11px;line-height:1.6;margin-top:16px;">Você recebe este e-mail porque entrou em contato com os eventos da Espelunca.<br><a href="#" style="color:${B.muted};">Descadastrar</a></div>
+</div></td></tr>
 </table></td></tr></table></body></html>`;
 }
 function fields(){return {nome:$("#fNome").value,data:$("#fData").value,texto:$("#fTexto").value,link:$("#fLink").value,assunto:$("#fAssunto").value,flyer:flyerDataUrl};}
