@@ -178,7 +178,7 @@ const client = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON);
 
 const $ = (s)=>document.querySelector(s);
 const $$ = (s)=>Array.from(document.querySelectorAll(s));
-function toast(msg,err){const t=$("#toast");t.textContent=msg;t.className="toast show"+(err?" err":"");setTimeout(()=>t.className="toast",2600);}
+function toast(msg,err){const t=$("#toast");t.textContent=msg;t.className="toast show"+(err?" err":"");clearTimeout(toast.t);toast.t=setTimeout(()=>t.className="toast",err?9000:2600);}
 function esc(s){return String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));}
 function fmtData(iso){if(!iso)return "—";const d=new Date(iso.length<=10?iso+"T00:00:00":iso);return isNaN(d)?iso:d.toLocaleDateString("pt-BR");}
 const EMAIL_RE=/[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}/gi;
@@ -220,8 +220,11 @@ function showLogin(){ $("#view-login").classList.remove("hidden"); $("#view-app"
 async function showApp(session){
   $("#view-login").classList.add("hidden"); $("#view-app").classList.remove("hidden");
   $("#who").textContent = session.user?.email || "";
+  restaurarRascunho();
   await loadAll();
+  if(!pendenteConferido){ pendenteConferido=true; await verificarPendente(); }
 }
+let pendenteConferido=false;
 async function doLogin(){
   const email=$("#loginEmail").value.trim(), pass=$("#loginPass").value;
   if(!email || !pass){ $("#loginMsg").textContent="Preencha e-mail e senha."; return; }
@@ -323,7 +326,12 @@ async function dispatch(){
   if(!f.nome){toast("Preencha o nome do evento",true);return;}
   const all=$("#allNichos").checked;
   if(!all && selected.size===0){toast("Escolha ao menos um nicho",true);return;}
+  // um disparo pela metade vem primeiro: nunca começa outro por cima
+  if(lerPendente()){ await verificarPendente(); return; }
   $("#btnEnviar").disabled=true;
+  // confere se o servidor responde antes de criar a campanha (não envia nada)
+  $("#sendMsg").textContent="Conferindo o servidor…";
+  if(!(await servidorOk())){ $("#btnEnviar").disabled=false; $("#sendMsg").textContent=MSG_BLOQUEIO; toast(MSG_BLOQUEIO,true); return; }
   // 1. sobe o flyer (se tiver) pro Storage e pega o link público
   let flyer_url=null;
   if(flyerFile){
@@ -339,24 +347,83 @@ async function dispatch(){
   const camp={ nome:f.nome, data_evento:f.data||null, assunto:f.assunto||f.nome, texto:f.texto||"", link_shotgun:f.link||"", flyer_url, nichos: all?[]:Array.from(selected) };
   const ins=await client.from("campanhas").insert(camp).select("id").single();
   if(ins.error){ $("#btnEnviar").disabled=false; $("#sendMsg").textContent=""; toast("Erro ao criar campanha: "+ins.error.message,true); return; }
-  // 2. chama o motor com o token do usuário logado
+  // 3. manda em partes, guardando onde parou
+  const p={ campanhaId:ins.data.id, nome:f.nome, after:null, total:0, incerto:false };
+  salvarPendente(p);
+  await rodarEnvio(p);
+}
+
+/* ---------- envio em partes, com retomada ---------- */
+const PEND_KEY="disparoPendente";
+function lerPendente(){ try{ return JSON.parse(localStorage.getItem(PEND_KEY)||"null"); }catch(_){ return null; } }
+function salvarPendente(p){ try{ localStorage.setItem(PEND_KEY,JSON.stringify(p)); }catch(_){} }
+function limparPendente(){ try{ localStorage.removeItem(PEND_KEY); }catch(_){} }
+const MSG_BLOQUEIO="A verificação de segurança do site bloqueou a chamada. Recarregue a página (F5) e tente de novo — o que você digitou fica guardado.";
+
+// Lê a resposta do servidor sem estourar quando ela não é JSON (página de bloqueio, erro da Vercel…).
+async function lerResposta(res){
+  const txt=await res.text();
+  try{ return { out:JSON.parse(txt) }; }
+  catch(_){ return { bloqueio: !!res.headers.get("x-vercel-mitigated") || /^\s*<!doctype/i.test(txt), status:res.status }; }
+}
+// Pergunta ao servidor se ele está respondendo, ANTES de criar campanha. Não envia nada.
+async function servidorOk(){
+  try{ const r=await lerResposta(await fetch("/api/send",{ method:"GET", cache:"no-store" })); return !!r.out; }
+  catch(_){ return false; }
+}
+async function chamarEnvio(body){
   const { data:{ session } }=await client.auth.getSession();
+  if(!session){ const e=new Error("Sua sessão expirou. Entre de novo e continue o disparo."); e.incerto=false; throw e; }
+  let res;
+  try{ res=await fetch("/api/send",{ method:"POST", headers:{ "Content-Type":"application/json", "Authorization":"Bearer "+session.access_token }, body:JSON.stringify(body) }); }
+  catch(_){ const e=new Error("A conexão caiu no meio do envio."); e.incerto=true; throw e; }
+  const r=await lerResposta(res);
+  if(r.out){ r.out.httpStatus=res.status; return r.out; }
+  // bloqueio = a chamada nem chegou no envio; qualquer outra coisa = não dá pra saber se a parte saiu
+  const e=new Error(r.bloqueio ? MSG_BLOQUEIO : "O servidor respondeu um erro inesperado (código "+r.status+")."); e.incerto=!r.bloqueio; throw e;
+}
+async function rodarEnvio(p){
+  $("#btnEnviar").disabled=true;
   try{
-    const res=await fetch("/api/send",{ method:"POST", headers:{ "Content-Type":"application/json", "Authorization":"Bearer "+session.access_token }, body:JSON.stringify({ campanhaId:ins.data.id }) });
-    const out=await res.json();
-    if(out.ok){ toast("Disparo enviado ✓ "+out.enviados+" e-mails"); $("#sendMsg").textContent="Enviado pra "+out.enviados+" contatos."; }
-    else { toast("Falha: "+(out.error||"erro"),true); $("#sendMsg").textContent="Falha: "+(out.error||"erro"); }
-  }catch(e){ toast("Erro de rede: "+e.message,true); $("#sendMsg").textContent=""; }
+    while(true){
+      $("#sendMsg").textContent="Enviando… "+p.total+" enviados até agora. Não feche esta página.";
+      const out=await chamarEnvio({ campanhaId:p.campanhaId, emPartes:true, after:p.after, jaEnviados:p.total });
+      if(out.after) p.after=out.after;
+      p.total+=(out.enviados||0); p.incerto=false;
+      if(out.ok && !out.parcial){ limparPendente(); try{ localStorage.removeItem(FORM_KEY); }catch(_){} toast("Disparo enviado ✓ "+p.total+" e-mails"); $("#sendMsg").textContent="Enviado pra "+p.total+" contatos."; break; }
+      if(!out.ok){
+        if(out.httpStatus===409) limparPendente(); else salvarPendente(p);
+        toast("Falha: "+(out.error||"erro"),true); $("#sendMsg").textContent="Parou com "+p.total+" enviados. Falha: "+(out.error||"erro"); break;
+      }
+      salvarPendente(p);
+    }
+  }catch(e){
+    p.incerto=!!e.incerto; salvarPendente(p);
+    toast(e.message,true); $("#sendMsg").textContent="Parou com "+p.total+" enviados. "+e.message;
+  }
   $("#btnEnviar").disabled=false;
   await loadCampanhas();
 }
+// Se um disparo ficou pela metade, oferece continuar de onde parou (nunca recomeça a lista).
+async function verificarPendente(){
+  const p=lerPendente(); if(!p) return false;
+  const aviso=p.incerto ? "\n\nAtenção: a última parte (até 500 contatos) pode ou não ter saído. Ao continuar, esses contatos podem receber o e-mail repetido." : "";
+  if(confirm("O disparo “"+p.nome+"” parou com "+p.total+" e-mails enviados.\n\nContinuar de onde parou?"+aviso)){ await rodarEnvio(p); return true; }
+  if(confirm("Descartar esse disparo pendente? Quem ainda não recebeu não vai receber.")){ limparPendente(); return false; }
+  return true;
+}
+
+/* ---------- guarda o que foi digitado (sobrevive ao F5) ---------- */
+const FORM_KEY="disparoRascunho", FORM_IDS=["fNome","fData","fAssunto","fTexto","fLink"];
+function salvarRascunho(){ try{ const o={}; FORM_IDS.forEach(id=>o[id]=$("#"+id).value); localStorage.setItem(FORM_KEY,JSON.stringify(o)); }catch(_){} }
+function restaurarRascunho(){ try{ const o=JSON.parse(localStorage.getItem(FORM_KEY)||"null"); if(o) FORM_IDS.forEach(id=>{ if(o[id]!=null && !$("#"+id).value) $("#"+id).value=o[id]; }); }catch(_){} }
 
 /* ---------- UI wiring ---------- */
 $$("#tabs button").forEach(b=>b.onclick=()=>{
   $$("#tabs button").forEach(x=>x.classList.remove("active")); b.classList.add("active");
   $$("section[id^=tab-]").forEach(s=>s.classList.add("hidden")); $("#tab-"+b.dataset.tab).classList.remove("hidden");
 });
-["#fNome","#fData","#fTexto","#fLink","#fAssunto"].forEach(s=>$(s).addEventListener("input",refreshPreview));
+["#fNome","#fData","#fTexto","#fLink","#fAssunto"].forEach(s=>$(s).addEventListener("input",()=>{ refreshPreview(); salvarRascunho(); }));
 $("#fFlyer").addEventListener("change",e=>{
   const file=e.target.files[0];
   if(!file){ flyerFile=null; flyerDataUrl=null; refreshPreview(); return; }

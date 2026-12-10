@@ -35,16 +35,69 @@ async function autorizado(req) {
   return false;
 }
 
+const POR_CHAMADA = 500;
+
+function montar(c, p) {
+  const unsub = `${APP_URL}/api/unsub?t=${p.unsub_token}`;
+  return {
+    from: FROM,
+    to: p.email,
+    subject: c.assunto || c.nome,
+    html: renderEmail(c, unsub),
+    text: renderText(c, unsub),
+  };
+}
+
+async function enviarParte(res, c, after, jaEnviados) {
+  if (c.status === "enviada") return res.status(409).json({ error: "esta campanha já foi enviada" });
+
+  let q = db.rpc("destinatarios_campanha", { p_id: c.id });
+  if (after) q = q.gt("email", after);
+  const { data, error } = await q.order("email", { ascending: true }).limit(POR_CHAMADA);
+  if (error) return res.status(500).json({ error: "erro ao buscar destinatários: " + error.message, after });
+  const rows = data || [];
+  if (rows.length === 0 && !after) return res.status(400).json({ error: "nenhum destinatário" });
+
+  let enviados = 0;
+  let ultimo = after; // último e-mail com envio confirmado pela Resend
+  for (const lote of chunk(rows, 100)) {
+    const { error: e } = await resend.batch.send(lote.map((p) => montar(c, p)));
+    if (e) {
+      await db.from("campanhas").update({ destinatarios: jaEnviados + enviados }).eq("id", c.id);
+      return res.status(502).json({ error: e.message || String(e), enviados, after: ultimo });
+    }
+    enviados += lote.length;
+    ultimo = lote[lote.length - 1].email;
+    await sleep(500);
+  }
+
+  const fim = rows.length < POR_CHAMADA;
+  const total = jaEnviados + enviados;
+  await db.from("campanhas")
+    .update(fim
+      ? { status: "enviada", sent_at: new Date().toISOString(), destinatarios: total }
+      : { destinatarios: total })
+    .eq("id", c.id);
+
+  return res.status(200).json({ ok: true, parcial: !fim, enviados, total, after: ultimo });
+}
+
 export default async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).json({ error: "Use POST" });
   if (!(await autorizado(req))) return res.status(401).json({ error: "não autorizado" });
 
-  const { campanhaId } = req.body || {};
+  const { campanhaId, emPartes, after, jaEnviados } = req.body || {};
   if (!campanhaId) return res.status(400).json({ error: "campanhaId é obrigatório" });
 
   const { data: c, error: e1 } = await db
     .from("campanhas").select("*").eq("id", campanhaId).single();
   if (e1 || !c) return res.status(404).json({ error: "campanha não encontrada" });
+
+  // Modo em partes (o painel novo usa este): cada chamada manda no máximo POR_CHAMADA
+  // e-mails, em ordem de e-mail, e devolve onde parou. O painel chama de novo com
+  // "after" até acabar. Assim nenhuma chamada chega perto do tempo limite da função,
+  // e uma falha no meio não obriga a recomeçar a lista.
+  if (emPartes) return enviarParte(res, c, after || null, Number(jaEnviados) || 0);
 
   // busca em páginas de 1000 (o Supabase limita 1000 por consulta) -> serve pra qualquer tamanho de lista
   let rows = [];
